@@ -17,54 +17,68 @@ listen_socket.listen(1)
 
 print(f"Listening on {HOST}:{PORT}")
 
-while True:
+# path dictionary
+routes = {
+    "/": b"<h1>Welcome</h1>",
+    "/hello": b"<h1>Hello</h1>",
+    "/about": b"<h1>About Us</h1>"
+}
+def parse_request(request_data):
+    # decode request to string
+    request_text = request_data.decode('utf-8')
 
+    # separate the request into lines
+    request_lines = request_text.splitlines()
+
+    # extract method, path, and version
+    method, path, version = request_lines[0].split()
+
+    return method, path, version
+
+def build_response(path):
+    # look up the requested path
+    body = routes.get(path)
+
+    # check whether the route exists
+    if body is None:
+        body = b"<h1>404 Not Found</h1>"
+        status_line = "HTTP/1.1 404 Not Found"
+
+    else:
+        status_line = "HTTP/1.1 200 OK"
+
+    # build headers
+    headers = (
+        f"{status_line}\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    ).encode("utf-8")
+
+    response = headers + body
+
+    return response
+
+def handle_client(client_connection):
+    # receive request up to 1024 bytes
+    request_data = client_connection.recv(1024)
+
+    # extract method, path, and version
+    method, path, version = parse_request(request_data)
+    print(f'Method: {method}')
+    print(f'Path: {path}')
+    print(f'Version: {version}\n')
+
+    # build response
+    response = build_response(path)
+
+    # send response
+    client_connection.sendall(response)
+
+while True:
     # accept a client connection
     client_connection, client_address = listen_socket.accept()
 
     with client_connection:
-
-        # receive up to 1024 bytes
-        request_data = client_connection.recv(1024)
-
-        # decode request to string
-        request_text = request_data.decode('utf-8')
-
-        # extract method, path, and version
-        request_lines = request_text.splitlines()
-        method, path, version = request_lines[0].split()
-        print(f'Method: {method}')
-        print(f'Path: {path}')
-        print(f'Version: {version}')
-
-        match path:
-            case '/':
-                body = b'<h1>Welcome</h1>'
-                status_line = "HTTP/1.1 200 OK"
-
-            case '/hello':
-                body = b'<h1>Hello</h1>'
-                status_line = "HTTP/1.1 200 OK"
-
-            case '/about':
-                body = b'<h1>About Us</h1>'
-                status_line = "HTTP/1.1 200 OK"
-
-            case _:
-                body = b'<h1>404 Not Found</h1>'
-                status_line = "HTTP/1.1 404 Not Found"
-
-        headers = (
-            f"{status_line}\r\n"
-            "Content-Type: text/html; charset=utf-8\r\n"
-            f"Content-Length: {len(body)}\r\n"
-            "Connection: close\r\n"
-            "\r\n"
-        ).encode("utf-8")
-
-        response = headers + body
-
-        client_connection.sendall(response)
-
-
-
+        handle_client(client_connection)

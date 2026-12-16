@@ -2,35 +2,191 @@
 
 A small HTTP server built from scratch in Python using the built-in `socket` module. This is a hands-on learning project based on Ruslan Spivak's [Let's Build A Web Server](https://ruslanspivak.com/lsbaws-part1/) tutorial.
 
-## Current Features
+This README is also my learning note: it records the concepts I've used so far so I can come back and review them later.
 
-- Creates a TCP socket and listens on `127.0.0.1:8888`.
-- Receives and parses basic HTTP requests.
-- Extracts the HTTP method, path, and version.
-- Routes requests to `/`, `/hello`, and `/about`.
-- Returns a `404 Not Found` response for unknown paths.
-- Sends basic HTML responses with HTTP headers.
+## What I've learned so far
 
-## Requirements
+### 1. TCP sockets
 
-- Python 3.14 or later
-- No external dependencies
+A socket is an endpoint that programs use to communicate over a network. TCP provides a reliable byte stream between the client and the server.
 
-## Run
+The server setup uses these socket operations:
+
+| Code | Purpose |
+|---|---|
+| `socket.socket(socket.AF_INET, socket.SOCK_STREAM)` | Create an IPv4 TCP socket. |
+| `setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)` | Allow the local address to be reused when restarting the server. |
+| `bind((HOST, PORT))` | Attach the socket to an IP address and port. |
+| `listen(1)` | Start listening for incoming connections. The number is the requested pending-connection backlog, not a limit of one client over the server's lifetime. |
+| `accept()` | Wait for a connection. It returns a new client socket and the client's address. |
+| `recv(1024)` | Receive up to 1024 bytes from the client. It does not guarantee that the whole request arrives at once. |
+| `sendall(data)` | Send all bytes in the response. |
+
+The listening socket accepts connections. The new socket returned by `accept()` is used to communicate with that particular client.
+
+### 2. Bytes and strings
+
+Network data is received as bytes, not as a normal Python string.
+
+```python
+request_data = client_connection.recv(1024)  # bytes
+request_text = request_data.decode("utf-8") # str
+```
+
+Use `.decode("utf-8")` to turn bytes into a string. Use `.encode("utf-8")` to turn text into bytes before sending it through the socket.
+
+The `b` prefix creates a bytes literal:
+
+```python
+body = b"<h1>Hello</h1>"
+```
+
+### 3. Reading an HTTP request
+
+A basic HTTP request starts with a request line, followed by headers and a blank line. The request line contains three parts:
+
+```text
+GET /hello HTTP/1.1
+```
+
+- `GET` is the HTTP method.
+- `/hello` is the requested path.
+- `HTTP/1.1` is the protocol version.
+
+Python methods used to read it:
+
+```python
+request_lines = request_text.splitlines()
+method, path, version = request_lines[0].split()
+```
+
+- `splitlines()` separates a string into lines.
+- `split()` separates a line into parts using whitespace.
+- `method, path, version = ...` unpacks the three parts into separate variables.
+
+### 4. Building an HTTP response
+
+A basic HTTP response has a status line, headers, a blank line, and a body:
+
+```text
+HTTP/1.1 200 OK\r\n
+Content-Type: text/html; charset=utf-8\r\n
+Content-Length: 14\r\n
+Connection: close\r\n
+\r\n
+<h1>Hello</h1>
+```
+
+The blank line separates the headers from the body. HTTP/1.x uses `\r\n` as its line ending.
+
+Headers currently used by this server:
+
+- `Content-Type` tells the client that the body contains UTF-8 HTML.
+- `Content-Length` is the body size in **bytes**. `len(body)` works here because `body` is already bytes.
+- `Connection: close` tells the client that the connection will close after the response.
+
+The status line is currently either `HTTP/1.1 200 OK` or `HTTP/1.1 404 Not Found`.
+
+### 5. URL routing with a dictionary
+
+The `routes` dictionary maps URL paths (keys) to HTML response bodies (values):
+
+```python
+routes = {
+    "/": b"<h1>Welcome</h1>",
+    "/hello": b"<h1>Hello</h1>",
+    "/about": b"<h1>About Us</h1>",
+}
+
+body = routes.get(path)
+```
+
+`dict.get(key)` returns the value when the key exists. If the key is missing and no default is provided, it returns `None`. The server uses that result to choose between `200 OK` and `404 Not Found`.
+
+### 6. Functions and return values
+
+The code is split into functions so each part has one main responsibility:
+
+| Function | Responsibility |
+|---|---|
+| `parse_request(request_data)` | Decode the request and return the method, path, and version. |
+| `build_response(path)` | Find the route, build the HTTP status line and headers, and return response bytes. |
+| `handle_client(client_connection)` | Receive a request, call the other functions, and send the response. |
+
+A function is defined with `def` and runs when it is called. Parameters are the names in the function definition; arguments are the values passed when calling it.
+
+`return` sends a value back to the caller and exits the function. It is different from `print()`, which only displays text.
+
+`parse_request()` returns three values:
+
+```python
+return method, path, version
+
+method, path, version = parse_request(request_data)
+```
+
+Python returns these together as a tuple, which can be unpacked into separate variables.
+
+### 7. Context managers
+
+The client socket is handled with:
+
+```python
+with client_connection:
+    handle_client(client_connection)
+```
+
+The `with` statement closes the client socket when the block finishes, including when an exception occurs. A separate `client_connection.close()` is not needed in this block.
+
+## Current routes
+
+| Path | Response |
+|---|---|
+| `/` | Welcome page (`200 OK`) |
+| `/hello` | Hello page (`200 OK`) |
+| `/about` | About Us page (`200 OK`) |
+| Any other path | `404 Not Found` (`404 Not Found`) |
+
+## Run the server
+
+Requirements: Python 3.14 or later. There are no external dependencies.
 
 ```bash
 python webserver1.1.py
 ```
 
-Then open http://127.0.0.1:8888/ in your browser.
+The server listens on `127.0.0.1:8888`.
 
-## Available Routes
+## Test the routes
 
-| Path | Response |
-|---|---|
-| `/` | Welcome page |
-| `/hello` | Hello page |
-| `/about` | About page |
-| Any other path | 404 Not Found |
+With the server running, use another terminal:
 
-This project is for learning purposes and is not intended for production use.
+```bash
+curl -i http://127.0.0.1:8888/
+curl -i http://127.0.0.1:8888/hello
+curl -i http://127.0.0.1:8888/about
+curl -i http://127.0.0.1:8888/random
+```
+
+The `-i` option makes `curl` display the HTTP response headers as well as the body.
+
+## Current limitations
+
+This is a learning project, not a production-ready server. The current implementation:
+
+- Reads each request with one `recv(1024)` call. TCP is a byte stream, so a request may arrive in more than one read.
+- Assumes the request is valid and non-empty. An empty or malformed request can currently raise an exception.
+- Handles connections sequentially, one client at a time.
+- Parses the HTTP method and version, but routing currently uses only the path; it does not yet restrict routes to `GET`.
+- Closes the connection after each response and does not support persistent connections.
+
+## Next things to learn
+
+- Validate requests and handle empty or malformed input safely.
+- Handle HTTP methods such as `GET` and `POST`.
+- Organize startup code in a `main()` function.
+- Add automated tests.
+- Learn how WSGI connects a web server to Python web applications.
+- Explore handling multiple clients concurrently.
+
+The goal is to understand the pieces of a web server by implementing them step by step.
