@@ -64,6 +64,11 @@ def handle_client(client_connection):
     # receive request up to 1024 bytes
     request_data = client_connection.recv(1024)
 
+    # check if request empty
+    if not request_data:
+        print('No data received from client.')
+        return
+
     # extract method, path, and version
     method, path, version = parse_request(request_data)
     print(f'Method: {method}')

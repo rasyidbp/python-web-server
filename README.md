@@ -138,6 +138,26 @@ with client_connection:
 
 The `with` statement closes the client socket when the block finishes, including when an exception occurs. A separate `client_connection.close()` is not needed in this block.
 
+### 8. Handling empty requests
+
+When a client connects but sends no data, `recv()` returns an empty bytes object (`b''`).
+
+Use a condition to detect this:
+
+```python
+if not request_data:
+    print("No data received from client.")
+    return
+```
+
+- `if not request_data` checks whether the received data is empty.
+- `return` exits the current function immediately.
+- This prevents the server from trying to parse an empty request.
+
+This is an example of an **early return**, where a function exits before executing its remaining instructions.
+
+The client socket is automatically closed by the `with` statement after the function finishes.
+
 ## Current routes
 
 | Path | Response |
