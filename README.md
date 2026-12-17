@@ -158,6 +158,47 @@ This is an example of an **early return**, where a function exits before executi
 
 The client socket is automatically closed by the `with` statement after the function finishes.
 
+### 9. Handling malformed HTTP requests
+
+A malformed request is a request that doesn't follow the expected format.
+
+The server uses `try` and `except` to catch errors during request parsing.
+
+```python
+try:
+    method, path, version = request_lines[0].split()
+except (ValueError, IndexError, UnicodeDecodeError):
+    return None
+```
+
+Python concepts:
+
+- `try`: Executes code that might raise an exception.
+- `except`: Handles an exception instead of allowing it to crash the program.
+- `ValueError`: Raised when unpacking receives an unexpected number of values.
+- `IndexError`: Raised when accessing an index that doesn't exist.
+- `UnicodeDecodeError`: Raised when bytes cannot be decoded using UTF-8.
+- `None`: Represents the absence of a valid parsed request.
+
+The calling function checks whether parsing succeeded:
+
+```python
+parsed_request = parse_request(request_data)
+
+if parsed_request is None:
+    response = build_response(status_code=400)
+    client_connection.sendall(response)
+    return
+```
+
+HTTP status codes introduced:
+
+- `200 OK`: The request was successfully handled.
+- `400 Bad Request`: The request was malformed.
+- `404 Not Found`: The requested route doesn't exist.
+
+**Important:** Catching parsing errors doesn't mean the request is fully validated. The server still needs to check whether the HTTP method, path, and protocol version are supported.
+
 ## Current routes
 
 | Path | Response |

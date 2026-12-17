@@ -23,29 +23,40 @@ routes = {
     "/hello": b"<h1>Hello</h1>",
     "/about": b"<h1>About Us</h1>"
 }
+
+
 def parse_request(request_data):
-    # decode request to string
-    request_text = request_data.decode('utf-8')
+    try:
+        # decode request to string
+        request_text = request_data.decode('utf-8')
 
-    # separate the request into lines
-    request_lines = request_text.splitlines()
+        # separate the request into lines
+        request_lines = request_text.splitlines()
 
-    # extract method, path, and version
-    method, path, version = request_lines[0].split()
+        # extract method, path, and version
+        method, path, version = request_lines[0].split()
 
-    return method, path, version
+        return method, path, version
+    except (ValueError, IndexError, UnicodeDecodeError):
+        print('Error malformed request.')
+        return None
 
-def build_response(path):
-    # look up the requested path
-    body = routes.get(path)
-
-    # check whether the route exists
-    if body is None:
-        body = b"<h1>404 Not Found</h1>"
-        status_line = "HTTP/1.1 404 Not Found"
+def build_response(path=None, status_code=200):
+    # check if request is malformed
+    if status_code == 400:
+        body = b"<h1>400 Bad Request</h1>"
+        status_line = "HTTP/1.1 400 Bad Request"
 
     else:
-        status_line = "HTTP/1.1 200 OK"
+        # look up the requested path
+        body = routes.get(path)
+
+        # check whether the route exists
+        if body is None:
+            body = b"<h1>404 Not Found</h1>"
+            status_line = "HTTP/1.1 404 Not Found"
+        else:
+            status_line = "HTTP/1.1 200 OK"
 
     # build headers
     headers = (
@@ -70,12 +81,19 @@ def handle_client(client_connection):
         return
 
     # extract method, path, and version
-    method, path, version = parse_request(request_data)
+    parsed_request = parse_request(request_data)
+
+    # check if request is malformed
+    if parsed_request is None:
+        response = build_response(status_code=400)
+        client_connection.sendall(response)
+        return
+
+    method, path, version = parsed_request
     print(f'Method: {method}')
     print(f'Path: {path}')
     print(f'Version: {version}\n')
 
-    # build response
     response = build_response(path)
 
     # send response
