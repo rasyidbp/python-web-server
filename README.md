@@ -84,8 +84,14 @@ Headers currently used by this server:
 - `Content-Type` tells the client that the body contains UTF-8 HTML.
 - `Content-Length` is the body size in **bytes**. `len(body)` works here because `body` is already bytes.
 - `Connection: close` tells the client that the connection will close after the response.
+- `Allow` indicates which HTTP methods a resource supports. The server sends `Allow: GET` with a `405 Method Not Allowed` response.
 
-The status line is currently either `HTTP/1.1 200 OK` or `HTTP/1.1 404 Not Found`.
+The server currently uses these status codes:
+
+- `200 OK`: The request was successfully handled.
+- `400 Bad Request`: The request was malformed.
+- `404 Not Found`: The requested route doesn't exist.
+- `405 Method Not Allowed`: The route exists, but the requested HTTP method isn't supported.
 
 ### 5. URL routing with a dictionary
 
@@ -110,7 +116,7 @@ The code is split into functions so each part has one main responsibility:
 | Function | Responsibility |
 |---|---|
 | `parse_request(request_data)` | Decode the request and return the method, path, and version. |
-| `build_response(path)` | Find the route, build the HTTP status line and headers, and return response bytes. |
+| `build_response(path, method)` | Check the route and method, build the HTTP status line and headers, and return response bytes. |
 | `handle_client(client_connection)` | Receive a request, call the other functions, and send the response. |
 
 A function is defined with `def` and runs when it is called. Parameters are the names in the function definition; arguments are the values passed when calling it.
@@ -191,22 +197,73 @@ if parsed_request is None:
     return
 ```
 
-HTTP status codes introduced:
-
-- `200 OK`: The request was successfully handled.
-- `400 Bad Request`: The request was malformed.
-- `404 Not Found`: The requested route doesn't exist.
+When parsing fails, the server sends a `400 Bad Request` response instead of continuing with an invalid request.
 
 **Important:** Catching parsing errors doesn't mean the request is fully validated. The server still needs to check whether the HTTP method, path, and protocol version are supported.
 
+### 10. Handling HTTP methods
+
+An HTTP method tells the server what action the client wants to perform on a resource.
+
+The request line contains the method:
+
+```text
+GET /hello HTTP/1.1
+POST /hello HTTP/1.1
+```
+
+Common HTTP methods include:
+
+- `GET`: Retrieve a resource from the server.
+- `POST`: Submit data to the server, often to create or process something.
+- `PUT`: Create or replace a resource.
+- `DELETE`: Delete a resource.
+
+This server currently supports only `GET`. Other methods are rejected with `405 Method Not Allowed`.
+
+The server checks the route before checking the method:
+
+```python
+body = routes.get(path)
+
+if body is None:
+    # 404 Not Found
+elif method != "GET":
+    # 405 Method Not Allowed
+else:
+    # 200 OK
+```
+
+This order matters:
+
+- If the path doesn't exist, the server returns `404 Not Found`, regardless of the method.
+- If the path exists but the method isn't supported, the server returns `405 Method Not Allowed`.
+- If the path exists and the method is `GET`, the server returns `200 OK`.
+
+The `!=` operator means **not equal**. The condition `method != "GET"` checks whether the request method is anything other than `GET`.
+
+The `elif` keyword means **else if**. Python checks its condition only if the preceding `if` condition was false.
+
+A `405 Method Not Allowed` response should include an `Allow` header:
+
+```text
+HTTP/1.1 405 Method Not Allowed
+Allow: GET
+```
+
+This tells the client that the resource supports the `GET` method.
+
+HTTP methods are case-sensitive, so `GET` and `get` are not treated as the same method.
+
 ## Current routes
 
-| Path | Response |
-|---|---|
-| `/` | Welcome page (`200 OK`) |
-| `/hello` | Hello page (`200 OK`) |
-| `/about` | About Us page (`200 OK`) |
-| Any other path | `404 Not Found` (`404 Not Found`) |
+| Path | Supported method | Response |
+|---|---|---|
+| `/` | `GET` | Welcome page (`200 OK`) |
+| `/hello` | `GET` | Hello page (`200 OK`) |
+| `/about` | `GET` | About Us page (`200 OK`) |
+| Any other path | — | `404 Not Found` |
+| Existing path with any method other than `GET` | — | `405 Method Not Allowed` |
 
 ## Run the server
 
@@ -229,6 +286,14 @@ curl -i http://127.0.0.1:8888/about
 curl -i http://127.0.0.1:8888/random
 ```
 
+Test unsupported methods:
+
+```bash
+curl -i -X POST http://127.0.0.1:8888/hello
+curl -i -X DELETE http://127.0.0.1:8888/hello
+curl -i -X POST http://127.0.0.1:8888/random
+```
+
 The `-i` option makes `curl` display the HTTP response headers as well as the body.
 
 ## Current limitations
@@ -236,15 +301,16 @@ The `-i` option makes `curl` display the HTTP response headers as well as the bo
 This is a learning project, not a production-ready server. The current implementation:
 
 - Reads each request with one `recv(1024)` call. TCP is a byte stream, so a request may arrive in more than one read.
-- Assumes the request is valid and non-empty. An empty or malformed request can currently raise an exception.
+- Performs basic request-line parsing, but does not fully validate HTTP request syntax.
+- Does not validate the HTTP protocol version.
+- Supports only the `GET` method. Other methods receive `405 Method Not Allowed`.
 - Handles connections sequentially, one client at a time.
-- Parses the HTTP method and version, but routing currently uses only the path; it does not yet restrict routes to `GET`.
 - Closes the connection after each response and does not support persistent connections.
 
 ## Next things to learn
 
-- Validate requests and handle empty or malformed input safely.
-- Handle HTTP methods such as `GET` and `POST`.
+- Validate the HTTP request line and protocol version more thoroughly.
+- Understand how to receive a complete request when it arrives in multiple TCP reads.
 - Organize startup code in a `main()` function.
 - Add automated tests.
 - Learn how WSGI connects a web server to Python web applications.
