@@ -41,7 +41,8 @@ def parse_request(request_data):
         print('Error malformed request.')
         return None
 
-def build_response(path=None, status_code=200):
+def build_response(path=None, method=None, status_code=200):
+    allow_header = ""
     # check if request is malformed
     if status_code == 400:
         body = b"<h1>400 Bad Request</h1>"
@@ -55,12 +56,21 @@ def build_response(path=None, status_code=200):
         if body is None:
             body = b"<h1>404 Not Found</h1>"
             status_line = "HTTP/1.1 404 Not Found"
+
         else:
-            status_line = "HTTP/1.1 200 OK"
+            # check if method allowed
+            if method != 'GET':
+                body = b"<h1>405 Method Not Allowed</h1>"
+                status_line = "HTTP/1.1 405 Method Not Allowed"
+                allow_header = "Allow: GET\r\n"
+
+            else:
+                status_line = "HTTP/1.1 200 OK"
 
     # build headers
     headers = (
         f"{status_line}\r\n"
+        f"{allow_header}"
         "Content-Type: text/html; charset=utf-8\r\n"
         f"Content-Length: {len(body)}\r\n"
         "Connection: close\r\n"
@@ -94,7 +104,7 @@ def handle_client(client_connection):
     print(f'Path: {path}')
     print(f'Version: {version}\n')
 
-    response = build_response(path)
+    response = build_response(path, method)
 
     # send response
     client_connection.sendall(response)
