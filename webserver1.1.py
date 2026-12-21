@@ -87,13 +87,28 @@ def build_response(path=None, method=None, status_code=200):
     return response
 
 def handle_client(client_connection):
-    # receive request up to 1024 bytes
-    request_data = client_connection.recv(1024)
+    request_data = b''
 
-    # check if request empty
-    if not request_data:
-        print('No data received from client.')
-        return
+    while True:
+        # receive request
+        received_data = client_connection.recv(1024)
+
+        # check if client disconnected
+        if not received_data:
+            # check if request data empty
+            if request_data:
+                # return malformed header
+                response = build_response(status_code=400)
+                client_connection.sendall(response)
+            # close without sending a response
+            return
+
+        # append request
+        request_data += received_data
+
+        # check if they finished sending sht
+        if b"\r\n\r\n" in request_data:
+            break
 
     # extract method, path, and version
     parsed_request = parse_request(request_data)
