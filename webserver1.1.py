@@ -37,6 +37,7 @@ def parse_request(request_data):
         method, path, version = request_lines[0].split()
 
         return method, path, version
+    # split error, index error, decode error handler
     except (ValueError, IndexError, UnicodeDecodeError):
         print('Error malformed request.')
         return None
@@ -47,6 +48,10 @@ def build_response(path=None, method=None, status_code=200):
     if status_code == 400:
         body = b"<h1>400 Bad Request</h1>"
         status_line = "HTTP/1.1 400 Bad Request"
+
+    elif status_code == 505:
+        body = b"<h1>505 HTTP Version Not Supported</h1>"
+        status_line = "HTTP/1.1 505 HTTP Version Not Supported"
 
     else:
         # look up the requested path
@@ -100,14 +105,42 @@ def handle_client(client_connection):
         return
 
     method, path, version = parsed_request
-    print(f'Method: {method}')
-    print(f'Path: {path}')
-    print(f'Version: {version}\n')
+    # version checker
+    try:
+        version_protocol, version_number = version.split('/')
+        version_major_number, version_minor_number = version_number.split('.')
+        # check if version is valid format
+        if version_protocol == 'HTTP' and all(
+            len(x) == 1 and x in '0123456789'
+            # loop both version number as x
+            for x in (version_major_number, version_minor_number)):
+            # check if its 1.1
+            if version == 'HTTP/1.1':
+                print(f'Method: {method}')
+                print(f'Path: {path}')
+                print(f'Version: {version}\n')
 
-    response = build_response(path, method)
+                response = build_response(path, method)
 
-    # send response
-    client_connection.sendall(response)
+                # send response
+                client_connection.sendall(response)
+                return
+            # return unsuported version
+            else:
+                response = build_response(status_code=505)
+                client_connection.sendall(response)
+                return
+        # return malformed request
+        else:
+            response = build_response(status_code=400)
+            client_connection.sendall(response)
+            return
+
+    # split error handler, return malformed request
+    except ValueError:
+        response = build_response(status_code=400)
+        client_connection.sendall(response)
+        return
 
 while True:
     # accept a client connection
