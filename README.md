@@ -92,6 +92,7 @@ The server currently uses these status codes:
 - `400 Bad Request`: The request was malformed.
 - `404 Not Found`: The requested route doesn't exist.
 - `405 Method Not Allowed`: The route exists, but the requested HTTP method isn't supported.
+- `505 HTTP Version Not Supported`: The HTTP version is valid in format, but the server doesn't support it.
 
 ### 5. URL routing with a dictionary
 
@@ -115,9 +116,9 @@ The code is split into functions so each part has one main responsibility:
 
 | Function | Responsibility |
 |---|---|
-| `parse_request(request_data)` | Decode the request and return the method, path, and version. |
-| `build_response(path, method)` | Check the route and method, build the HTTP status line and headers, and return response bytes. |
-| `handle_client(client_connection)` | Receive a request, call the other functions, and send the response. |
+| `parse_request(request_data)` | Decode the request and return the method, path, and version from the request line. |
+| `build_response(path, method)` | Check the route and method, build the HTTP status line and headers, and return response bytes. It can also build error responses using `status_code`. |
+| `handle_client(client_connection)` | Receive the request, call the other functions, and send the response. |
 
 A function is defined with `def` and runs when it is called. Parameters are the names in the function definition; arguments are the values passed when calling it.
 
@@ -151,16 +152,17 @@ When a client connects but sends no data, `recv()` returns an empty bytes object
 Use a condition to detect this:
 
 ```python
-if not request_data:
-    print("No data received from client.")
+if not received_data:
     return
 ```
 
-- `if not request_data` checks whether the received data is empty.
+- `if not received_data` checks whether the received data is empty.
 - `return` exits the current function immediately.
 - This prevents the server from trying to parse an empty request.
 
 This is an example of an **early return**, where a function exits before executing its remaining instructions.
+
+The server closes the connection without sending a response when the client disconnects before sending any request data. If the client disconnects after sending only part of the headers, the server sends `400 Bad Request`. This behavior is handled by the receiving loop described in section 12.
 
 The client socket is automatically closed by the `with` statement after the function finishes.
 
@@ -255,6 +257,97 @@ This tells the client that the resource supports the `GET` method.
 
 HTTP methods are case-sensitive, so `GET` and `get` are not treated as the same method.
 
+### 11. Validating the HTTP version
+
+The HTTP version is the third part of the request line. The server checks its format before deciding whether it supports that version.
+
+The expected format is:
+
+```text
+HTTP/1.1
+```
+
+The server separates the protocol name from the version number, then separates the major and minor version numbers:
+
+```python
+version_protocol, version_number = version.split("/")
+version_major_number, version_minor_number = version_number.split(".")
+```
+
+The server checks that:
+
+- The protocol name is `HTTP`.
+- The major version contains one ASCII digit.
+- The minor version contains one ASCII digit.
+
+The `all()` function checks whether every item in an iterable satisfies a condition. Here, it checks both version-number parts:
+
+```python
+all(
+    len(x) == 1 and x in "0123456789"
+    for x in (version_major_number, version_minor_number)
+)
+```
+
+The `for` expression checks each version-number part in turn. The condition `x in "0123456789"` makes sure the character is an ASCII digit.
+
+The server currently supports only `HTTP/1.1`. It distinguishes between an invalid version format and a valid but unsupported version:
+
+- Invalid format or a protocol other than `HTTP`: `400 Bad Request`.
+- A valid version other than `HTTP/1.1`, such as `HTTP/1.0` or `HTTP/2.0`: `505 HTTP Version Not Supported`.
+- `HTTP/1.1`: Continue processing the request.
+
+This distinction matters because a malformed version and a version the server does not support are different situations.
+
+### 12. Receiving complete HTTP headers
+
+A single `recv(1024)` call does not guarantee that the complete HTTP request arrives at once. TCP provides a byte stream, so data sent by the client can arrive in multiple chunks.
+
+For example, the client might send:
+
+```text
+GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n
+```
+
+The server might receive that data across more than one `recv()` call. It must accumulate the bytes before trying to parse the request.
+
+The server uses a loop:
+
+```python
+request_data = b''
+
+while True:
+    received_data = client_connection.recv(1024)
+
+    if not received_data:
+        if request_data:
+            response = build_response(status_code=400)
+            client_connection.sendall(response)
+        return
+
+    request_data += received_data
+
+    if b"\r\n\r\n" in request_data:
+        break
+```
+
+Python and networking concepts:
+
+- `while True`: Repeats the receiving operation until the loop reaches a `break` or `return`.
+- `request_data += received_data`: Appends each received chunk to the accumulated bytes.
+- `b"\r\n\r\n"`: Marks the end of the HTTP headers. It represents the blank line after the last header.
+- `break`: Exits the loop when the complete headers have arrived.
+- `if not received_data`: Detects that the client has disconnected.
+
+The receiving loop has two possible outcomes:
+
+- If the complete header terminator arrives, the loop stops and the server parses the request.
+- If the client disconnects first, the server closes the connection without a response when no data was received. If it received an incomplete request, it sends `400 Bad Request`.
+
+This allows the server to handle headers arriving in multiple TCP reads instead of assuming that one `recv()` call contains everything.
+
+The current implementation waits for the end of the headers. It does not yet read or process an HTTP request body using `Content-Length`.
+
 ## Current routes
 
 | Path | Supported method | Response |
@@ -300,17 +393,21 @@ The `-i` option makes `curl` display the HTTP response headers as well as the bo
 
 This is a learning project, not a production-ready server. The current implementation:
 
-- Reads each request with one `recv(1024)` call. TCP is a byte stream, so a request may arrive in more than one read.
-- Performs basic request-line parsing, but does not fully validate HTTP request syntax.
-- Does not validate the HTTP protocol version.
-- Supports only the `GET` method. Other methods receive `405 Method Not Allowed`.
+- Accumulates incoming data until it receives the end-of-headers marker (`\r\n\r\n`), but does not set a maximum header size or a read timeout.
+- Performs basic request-line parsing, but does not parse or fully validate the HTTP headers.
+- Waits for the end of the headers, but does not read or process request bodies using `Content-Length`.
+- Supports only `HTTP/1.1`. Malformed version formats receive `400 Bad Request`, while valid but unsupported versions receive `505 HTTP Version Not Supported`.
+- Supports only the `GET` method. Other methods on existing routes receive `405 Method Not Allowed`.
 - Handles connections sequentially, one client at a time.
 - Closes the connection after each response and does not support persistent connections.
+- Runs the server setup directly at the top level instead of inside a `main()` function.
+- Does not yet have an automated test suite.
 
 ## Next things to learn
 
-- Validate the HTTP request line and protocol version more thoroughly.
-- Understand how to receive a complete request when it arrives in multiple TCP reads.
+- Read and process HTTP request bodies using the `Content-Length` header.
+- Add a maximum header size and a timeout when receiving requests.
+- Validate HTTP request headers and syntax more thoroughly.
 - Organize startup code in a `main()` function.
 - Add automated tests.
 - Learn how WSGI connects a web server to Python web applications.
