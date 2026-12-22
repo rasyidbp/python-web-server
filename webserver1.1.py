@@ -88,6 +88,11 @@ def build_response(path=None, method=None, status_code=200):
 
 def handle_client(client_connection):
     request_data = b''
+    received_header = b''
+    received_body = b''
+    received_content_length = 0
+    header_received = False
+    content_length_found = False
 
     while True:
         # receive request
@@ -95,23 +100,75 @@ def handle_client(client_connection):
 
         # check if client disconnected
         if not received_data:
-            # check if request data empty
-            if request_data:
-                # return malformed header
+            # check if header or body is incomplete
+            if (
+                (not header_received and request_data)
+                or (header_received and len(received_body) < received_content_length)
+            ):
+                # return malformed request
                 response = build_response(status_code=400)
                 client_connection.sendall(response)
-            # close without sending a response
+
             return
 
-        # append request
-        request_data += received_data
+        # check if header is not finished
+        if not header_received:
+            request_data += received_data
 
-        # check if they finished sending sht
-        if b"\r\n\r\n" in request_data:
+            # check if header delimiter exists
+            if b'\r\n\r\n' not in request_data:
+                # reset loop if header not complete
+                continue
+
+            # separate header and initial body
+            received_header, _, initial_body = request_data.partition(b'\r\n\r\n')
+            header_received = True
+
+            # extract content-length from headers
+            try:
+                # split header to lines
+                for header in received_header.split(b'\r\n')[1:]:
+                    name, separator, value = header.partition(b':')
+
+                    # find the content length line
+                    if separator and name.strip().lower() == b'content-length':
+
+                        #chek if there is duplicate content length
+                        if content_length_found:
+                            raise ValueError
+
+                        # strip content length spaces and tabs
+                        content_length = value.strip(b' \t')
+
+                        # check if content length empty or not digits
+                        if not content_length or not content_length.isdigit():
+                            raise ValueError
+
+                        received_content_length = int(content_length)
+                        content_length_found = True
+
+            except ValueError:
+                response = build_response(status_code=400)
+                client_connection.sendall(response)
+                return
+
+            # append initial body
+            received_body = initial_body[:received_content_length]
+
+        else:
+            # calculate remaining body length
+            remaining_length = received_content_length - len(received_body)
+
+            # append received body
+            received_body += received_data[:remaining_length]
+
+        # check if complete body received
+        if len(received_body) >= received_content_length:
             break
 
+
     # extract method, path, and version
-    parsed_request = parse_request(request_data)
+    parsed_request = parse_request(received_header)
 
     # check if request is malformed
     if parsed_request is None:
