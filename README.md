@@ -346,7 +346,65 @@ The receiving loop has two possible outcomes:
 
 This allows the server to handle headers arriving in multiple TCP reads instead of assuming that one `recv()` call contains everything.
 
-The current implementation waits for the end of the headers. It does not yet read or process an HTTP request body using `Content-Length`.
+This loop identifies the end of the headers. Section 13 builds on it by reading the request body using `Content-Length`.
+
+### 13. Receiving HTTP request bodies
+
+An HTTP request can contain a body after its headers. The headers and body are separated by a blank line (`\r\n\r\n`).
+
+The `Content-Length` header tells the server how many bytes to expect in the request body.
+
+```text
+POST /hello HTTP/1.1\r\n
+Host: localhost\r\n
+Content-Length: 5\r\n
+\r\n
+hello
+```
+
+The value `5` means the body contains five bytes.
+
+A complete header does not necessarily mean the complete request has arrived. The body might arrive in the same `recv()` call as the headers or in subsequent calls.
+
+The server separates the headers and initial body using:
+
+```python
+received_header, _, initial_body = request_data.partition(b'\r\n\r\n')
+```
+```
+```
+
+It then searches the headers for `Content-Length` and converts its value into an integer.
+
+The server uses a receiving loop to accumulate the remaining body bytes:
+
+```python
+remaining_length = received_content_length - len(received_body)
+
+received_body += received_data[:remaining_length]
+```
+
+The loop continues until the number of received body bytes matches `Content-Length`.
+
+Python and networking concepts:
+
+- `partition()`: Splits bytes into three parts using a separator.
+
+- `strip()`: Removes surrounding spaces and tabs from the header value.
+
+- `isdigit()`: Checks whether the bytes contain only decimal digits.
+
+- `int()`: Converts the Content-Length value into an integer.
+
+- Slicing (`[:length]`): Takes only the required number of bytes.
+
+- Boolean flags: Track whether a Content-Length header has already appeared.
+
+The server rejects invalid or duplicate `Content-Length` headers with `400 Bad Request`.
+
+If the client disconnects before the complete body arrives, the server also responds with `400 Bad Request`.
+
+The server can now receive request bodies, but it does not yet process their contents. It also does not support chunked transfer encoding.
 
 ## Current routes
 
@@ -394,8 +452,9 @@ The `-i` option makes `curl` display the HTTP response headers as well as the bo
 This is a learning project, not a production-ready server. The current implementation:
 
 - Accumulates incoming data until it receives the end-of-headers marker (`\r\n\r\n`), but does not set a maximum header size or a read timeout.
-- Performs basic request-line parsing, but does not parse or fully validate the HTTP headers.
-- Waits for the end of the headers, but does not read or process request bodies using `Content-Length`.
+- Performs basic request-line parsing and reads `Content-Length`, but does not fully validate all HTTP headers.
+- Receives request bodies using `Content-Length`, but does not process their contents or support `Transfer-Encoding: chunked`.
+- Does not enforce a maximum request-body size.
 - Supports only `HTTP/1.1`. Malformed version formats receive `400 Bad Request`, while valid but unsupported versions receive `505 HTTP Version Not Supported`.
 - Supports only the `GET` method. Other methods on existing routes receive `405 Method Not Allowed`.
 - Handles connections sequentially, one client at a time.
@@ -405,7 +464,7 @@ This is a learning project, not a production-ready server. The current implement
 
 ## Next things to learn
 
-- Read and process HTTP request bodies using the `Content-Length` header.
+- Process HTTP request-body contents and support the POST method.
 - Add a maximum header size and a timeout when receiving requests.
 - Validate HTTP request headers and syntax more thoroughly.
 - Organize startup code in a `main()` function.
