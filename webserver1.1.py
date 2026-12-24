@@ -2,6 +2,7 @@ import socket
 
 HOST = "127.0.0.1"
 PORT = 8888
+MAX_HEADER_SIZE = 8192
 
 # create a tcp socket
 listen_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -53,6 +54,10 @@ def build_response(path=None, method=None, status_code=200):
         body = b"<h1>505 HTTP Version Not Supported</h1>"
         status_line = "HTTP/1.1 505 HTTP Version Not Supported"
 
+    elif status_code == 431:
+        body = b'<h1>431 Request Header Fields Too Large</h1>'
+        status_line = 'HTTP/1.1 431 Request Header Fields Too Large'
+
     else:
         # look up the requested path
         body = routes.get(path)
@@ -93,6 +98,7 @@ def handle_client(client_connection):
     received_content_length = 0
     header_received = False
     content_length_found = False
+    header_size = 0
 
     while True:
         # receive request
@@ -117,12 +123,25 @@ def handle_client(client_connection):
 
             # check if header delimiter exists
             if b'\r\n\r\n' not in request_data:
-                # reset loop if header not complete
+                header_size = len(request_data)
+                # if header size surpass the limit
+                if header_size > MAX_HEADER_SIZE:
+                    response = build_response(status_code=431)
+                    client_connection.sendall(response)
+                    return
+
+                # reset loop if header not complete and header size havent exceeds the limit
                 continue
 
-            # separate header and initial body
-            received_header, _, initial_body = request_data.partition(b'\r\n\r\n')
+            # separate header and body
+            received_header, separator, initial_body = request_data.partition(b'\r\n\r\n')
             header_received = True
+            header_size = len(received_header + separator)
+            # check if header size exceeds the limit
+            if header_size > MAX_HEADER_SIZE:
+                response = build_response(status_code=431)
+                client_connection.sendall(response)
+                return
 
             # extract content-length from headers
             try:
