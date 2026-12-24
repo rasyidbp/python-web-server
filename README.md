@@ -92,6 +92,8 @@ The server currently uses these status codes:
 - `400 Bad Request`: The request was malformed.
 - `404 Not Found`: The requested route doesn't exist.
 - `405 Method Not Allowed`: The route exists, but the requested HTTP method isn't supported.
+- `413 Content Too Large`: The declared request body exceeds the server's maximum body size.
+- `431 Request Header Fields Too Large`: The request headers exceed the server's maximum header size.
 - `505 HTTP Version Not Supported`: The HTTP version is valid in format, but the server doesn't support it.
 
 ### 5. URL routing with a dictionary
@@ -369,7 +371,7 @@ A complete header does not necessarily mean the complete request has arrived. Th
 The server separates the headers and initial body using:
 
 ```python
-received_header, _, initial_body = request_data.partition(b'\r\n\r\n')
+received_header, separator, initial_body = request_data.partition(b'\r\n\r\n')
 ```
 ```
 ```
@@ -389,15 +391,10 @@ The loop continues until the number of received body bytes matches `Content-Leng
 Python and networking concepts:
 
 - `partition()`: Splits bytes into three parts using a separator.
-
 - `strip()`: Removes surrounding spaces and tabs from the header value.
-
 - `isdigit()`: Checks whether the bytes contain only decimal digits.
-
 - `int()`: Converts the Content-Length value into an integer.
-
 - Slicing (`[:length]`): Takes only the required number of bytes.
-
 - Boolean flags: Track whether a Content-Length header has already appeared.
 
 The server rejects invalid or duplicate `Content-Length` headers with `400 Bad Request`.
@@ -405,6 +402,61 @@ The server rejects invalid or duplicate `Content-Length` headers with `400 Bad R
 If the client disconnects before the complete body arrives, the server also responds with `400 Bad Request`.
 
 The server can now receive request bodies, but it does not yet process their contents. It also does not support chunked transfer encoding.
+
+### 14. Limiting HTTP header size
+
+The server accumulates incoming bytes until it receives the end-of-headers marker (`\r\n\r\n`). Without a maximum size, a client could keep sending header data and cause the server to consume more memory.
+
+The server defines a maximum header size:
+
+```python
+MAX_HEADER_SIZE = 8192
+```
+
+The limit is 8192 bytes. It includes the request line, header fields, and the final `\r\n\r\n` separator.
+
+The server checks the accumulated size while receiving headers:
+
+- If the header delimiter hasn't arrived, all accumulated bytes are treated as incomplete header data.
+- If the delimiter has arrived, the server calculates the header size separately from the body. This matters because headers and body bytes can arrive in the same `recv()` call.
+
+If the header size exceeds the limit, the server returns `431 Request Header Fields Too Large`.
+
+The server uses `>` rather than `>=`, so a header exactly `8192` bytes long is accepted.
+
+Python and networking concepts:
+
+- `len()`: Returns the number of bytes in the accumulated data.
+- `partition()`: Separates the headers from the body using the header delimiter.
+- Constants: `MAX_HEADER_SIZE` stores the maximum allowed header size so it can be reused in the receiving loop.
+
+This limits header memory consumption, but the server does not yet have a read timeout.
+
+### 15. Limiting HTTP request body size
+
+The `Content-Length` header tells the server how many bytes the client declares in its request body.
+
+Without a maximum body size, a client could declare a very large body and cause the server to accumulate excessive amounts of data in memory.
+
+The server defines a maximum request-body size:
+
+```python
+MAX_BODY_SIZE = 1048576
+```
+
+The limit is 1 MiB (1,048,576 bytes).
+
+After parsing and validating `Content-Length`, the server checks whether the declared body size exceeds this limit. If it does, the server immediately returns `413 Content Too Large` without waiting to receive the body.
+
+The server uses `>` rather than `>=`, so a body exactly 1 MiB in size is accepted.
+
+Python and networking concepts:
+
+- `int()`: Converts the Content-Length value into an integer.
+- `>`: Checks whether the declared body size exceeds the maximum.
+- Constants: `MAX_BODY_SIZE` stores the maximum allowed request-body size.
+
+The server now limits both header and request-body sizes. However, it still does not process the body contents or support chunked transfer encoding.
 
 ## Current routes
 
@@ -418,7 +470,7 @@ The server can now receive request bodies, but it does not yet process their con
 
 ## Run the server
 
-Requirements: Python 3.14 or later. There are no external dependencies.
+Developed and tested with Python 3.14. There are no external dependencies.
 
 ```bash
 python webserver1.1.py
@@ -451,21 +503,21 @@ The `-i` option makes `curl` display the HTTP response headers as well as the bo
 
 This is a learning project, not a production-ready server. The current implementation:
 
-- Accumulates incoming data until it receives the end-of-headers marker (`\r\n\r\n`), but does not set a maximum header size or a read timeout.
+- Accumulates incoming data until it receives the end-of-headers marker (`\r\n\r\n`). The header size is limited to 8192 bytes, but the server does not set a read timeout.
 - Performs basic request-line parsing and reads `Content-Length`, but does not fully validate all HTTP headers.
-- Receives request bodies using `Content-Length`, but does not process their contents or support `Transfer-Encoding: chunked`.
-- Does not enforce a maximum request-body size.
+- Receives request bodies using `Content-Length` and limits the declared body size to 1 MiB, but does not process their contents or support `Transfer-Encoding: chunked`.
 - Supports only `HTTP/1.1`. Malformed version formats receive `400 Bad Request`, while valid but unsupported versions receive `505 HTTP Version Not Supported`.
 - Supports only the `GET` method. Other methods on existing routes receive `405 Method Not Allowed`.
 - Handles connections sequentially, one client at a time.
 - Closes the connection after each response and does not support persistent connections.
 - Runs the server setup directly at the top level instead of inside a `main()` function.
 - Does not yet have an automated test suite.
+- Does not support `Transfer-Encoding: chunked` or fully validate conflicting message-framing headers.
 
 ## Next things to learn
 
 - Process HTTP request-body contents and support the POST method.
-- Add a maximum header size and a timeout when receiving requests.
+- Add a read timeout when receiving requests.
 - Validate HTTP request headers and syntax more thoroughly.
 - Organize startup code in a `main()` function.
 - Add automated tests.
