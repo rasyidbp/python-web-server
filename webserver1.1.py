@@ -3,6 +3,7 @@ import socket
 HOST = "127.0.0.1"
 PORT = 8888
 MAX_HEADER_SIZE = 8192
+MAX_BODY_SIZE = 1048576
 
 # create a tcp socket
 listen_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -45,7 +46,7 @@ def parse_request(request_data):
 
 def build_response(path=None, method=None, status_code=200):
     allow_header = ""
-    # check if request is malformed
+
     if status_code == 400:
         body = b"<h1>400 Bad Request</h1>"
         status_line = "HTTP/1.1 400 Bad Request"
@@ -58,6 +59,10 @@ def build_response(path=None, method=None, status_code=200):
         body = b'<h1>431 Request Header Fields Too Large</h1>'
         status_line = 'HTTP/1.1 431 Request Header Fields Too Large'
 
+    elif status_code == 413:
+        body = b'<h1>413 Content Too Large</h1>'
+        status_line = 'HTTP/1.1 413 Content Too Large'
+
     else:
         # look up the requested path
         body = routes.get(path)
@@ -68,7 +73,7 @@ def build_response(path=None, method=None, status_code=200):
             status_line = "HTTP/1.1 404 Not Found"
 
         else:
-            # check if method allowed
+
             if method != 'GET':
                 body = b"<h1>405 Method Not Allowed</h1>"
                 status_line = "HTTP/1.1 405 Method Not Allowed"
@@ -145,7 +150,7 @@ def handle_client(client_connection):
 
             # extract content-length from headers
             try:
-                # split header to lines
+                # split header to lines start loop at index 1 cause its not a header
                 for header in received_header.split(b'\r\n')[1:]:
                     name, separator, value = header.partition(b':')
 
@@ -171,7 +176,13 @@ def handle_client(client_connection):
                 client_connection.sendall(response)
                 return
 
-            # append initial body
+            # if received content lenght exceeds limit return 413
+            if received_content_length > MAX_BODY_SIZE:
+                response = build_response(status_code=413)
+                client_connection.sendall(response)
+                return
+
+            # append initial body until received content length
             received_body = initial_body[:received_content_length]
 
         else:
