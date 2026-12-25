@@ -63,6 +63,10 @@ def build_response(path=None, method=None, status_code=200):
         body = b'<h1>413 Content Too Large</h1>'
         status_line = 'HTTP/1.1 413 Content Too Large'
 
+    elif status_code == 408:
+        body = b'<h1>408 Request Timeout</h1>'
+        status_line = 'HTTP/1.1 408 Request Timeout'
+
     else:
         # look up the requested path
         body = routes.get(path)
@@ -104,13 +108,21 @@ def handle_client(client_connection):
     header_received = False
     content_length_found = False
     header_size = 0
+    client_connection.settimeout(5)
 
     while True:
-        # receive request
-        received_data = client_connection.recv(1024)
+        # timeout handler
+        try:
+            # receive request
+            received_data = client_connection.recv(1024)
+        except socket.timeout:
+            response = build_response(status_code=408)
+            client_connection.sendall(response)
+            return
 
         # check if client disconnected
         if not received_data:
+
             # check if header or body is incomplete
             if (
                 (not header_received and request_data)
