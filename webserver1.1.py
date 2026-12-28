@@ -109,6 +109,7 @@ def handle_client(client_connection):
     content_length_found = False
     header_size = 0
     client_connection.settimeout(5)
+    host_found = False
 
     while True:
         # timeout handler
@@ -160,16 +161,35 @@ def handle_client(client_connection):
                 client_connection.sendall(response)
                 return
 
-            # extract content-length from headers
             try:
+                # version support handler
+                method, path, version = received_header.split(b'\r\n', 1)[0].split()
+                version_protocol, version_number = version.split(b'/')
+                version_major_number, version_minor_number = version_number.split(b'.')
+                # check if version is valid format
+                if version_protocol == b'HTTP' and all(
+                    len(x) == 1 and x in b'0123456789'
+                    # loop both version number as x
+                    for x in (version_major_number, version_minor_number)):
+                    # check if its 1.1
+                    if version != b'HTTP/1.1':
+                        response = build_response(status_code=505)
+                        client_connection.sendall(response)
+                        return
+                # return malformed request
+                else:
+                    response = build_response(status_code=400)
+                    client_connection.sendall(response)
+                    return
+                
                 # split header to lines start loop at index 1 cause its not a header
                 for header in received_header.split(b'\r\n')[1:]:
                     name, separator, value = header.partition(b':')
 
-                    # find the content length line
+                    # find the content length header
                     if separator and name.strip().lower() == b'content-length':
 
-                        #chek if there is duplicate content length
+                        # chek if there is duplicate content length
                         if content_length_found:
                             raise ValueError
 
@@ -182,6 +202,25 @@ def handle_client(client_connection):
 
                         received_content_length = int(content_length)
                         content_length_found = True
+
+                    # find host header
+                    if separator and name.strip().lower() == b'host':
+
+                        # if there is duplicate host
+                        if host_found:
+                            raise ValueError
+
+                        host_found = True
+
+                        host_value = value.strip()
+
+                        # if host is empty
+                        if not host_value:
+                            raise ValueError
+
+                # if no host header found
+                if not host_found:
+                    raise ValueError
 
             except ValueError:
                 response = build_response(status_code=400)
