@@ -92,6 +92,7 @@ The server currently uses these status codes:
 - `400 Bad Request`: The request was malformed.
 - `404 Not Found`: The requested route doesn't exist.
 - `405 Method Not Allowed`: The route exists, but the requested HTTP method isn't supported.
+- `408 Request Timeout`: The server did not receive more request data within the configured timeout.
 - `413 Content Too Large`: The declared request body exceeds the server's maximum body size.
 - `431 Request Header Fields Too Large`: The request headers exceed the server's maximum header size.
 - `505 HTTP Version Not Supported`: The HTTP version is valid in format, but the server doesn't support it.
@@ -164,7 +165,7 @@ if not received_data:
 
 This is an example of an **early return**, where a function exits before executing its remaining instructions.
 
-The server closes the connection without sending a response when the client disconnects before sending any request data. If the client disconnects after sending only part of the headers, the server sends `400 Bad Request`. This behavior is handled by the receiving loop described in section 12.
+The server closes the connection without sending a response when the client disconnects before sending any request data. If the client disconnects after sending only part of the headers or body, the server sends `400 Bad Request`. This behavior is handled by the receiving loop described in section 13.
 
 The client socket is automatically closed by the `with` statement after the function finishes.
 
@@ -343,7 +344,7 @@ Python and networking concepts:
 
 The receiving loop has two possible outcomes:
 
-- If the complete header terminator arrives, the loop stops and the server parses the request.
+- If the complete header terminator arrives, the loop stops and the server processes the request.
 - If the client disconnects first, the server closes the connection without a response when no data was received. If it received an incomplete request, it sends `400 Bad Request`.
 
 This allows the server to handle headers arriving in multiple TCP reads instead of assuming that one `recv()` call contains everything.
@@ -372,8 +373,6 @@ The server separates the headers and initial body using:
 
 ```python
 received_header, separator, initial_body = request_data.partition(b'\r\n\r\n')
-```
-```
 ```
 
 It then searches the headers for `Content-Length` and converts its value into an integer.
@@ -430,7 +429,7 @@ Python and networking concepts:
 - `partition()`: Separates the headers from the body using the header delimiter.
 - Constants: `MAX_HEADER_SIZE` stores the maximum allowed header size so it can be reused in the receiving loop.
 
-This limits header memory consumption, but the server does not yet have a read timeout.
+The server also has a five-second socket timeout when receiving a request. Section 16 explains how it handles a timeout.
 
 ### 15. Limiting HTTP request body size
 
@@ -457,6 +456,96 @@ Python and networking concepts:
 - Constants: `MAX_BODY_SIZE` stores the maximum allowed request-body size.
 
 The server now limits both header and request-body sizes. However, it still does not process the body contents or support chunked transfer encoding.
+
+### 16. Handling request timeouts
+
+A blocking socket operation waits until it can complete, data arrives, the connection closes, or an error occurs. Without a timeout, the server could wait indefinitely for a client that starts sending a request but then stops.
+
+The server sets a timeout on each accepted client socket:
+
+```python
+client_connection.settimeout(5)
+```
+
+This configures blocking socket operations on that client connection to wait up to five seconds. During the request-reading loop, if `recv()` does not receive data before the timeout, Python raises `socket.timeout`.
+
+The server catches that exception and sends `408 Request Timeout`:
+
+```python
+try:
+    received_data = client_connection.recv(1024)
+except socket.timeout:
+    response = build_response(status_code=408)
+    client_connection.sendall(response)
+    return
+```
+
+Python and networking concepts:
+
+- `settimeout(5)`: Sets a five-second timeout on blocking operations for the client socket.
+- `socket.timeout`: The exception raised when a socket operation exceeds its configured timeout.
+- `try` and `except`: Allow the server to handle the timeout instead of terminating the program.
+- `408 Request Timeout`: The HTTP response used when the server does not receive the expected request data in time.
+
+This is an **inactivity timeout**, not a total request deadline. Each new blocking `recv()` can wait for up to another five seconds. If a client sends data often enough to avoid the timeout, the entire request can take longer than five seconds.
+
+The timeout applies while the server is receiving both the headers and the request body because both are read through the same receiving loop.
+
+The server handles clients sequentially. A client that stops sending data therefore prevents the server from accepting another client until the current request finishes, the client disconnects, or the timeout is reached.
+
+### 17. Validating the HTTP/1.1 Host header (Checkpoint 18)
+
+An HTTP/1.1 request must include a `Host` header. The header identifies the host that the client wants to reach. This is important because multiple hostnames can share the same IP address.
+
+For example:
+
+```text
+GET /hello HTTP/1.1\r\n
+Host: localhost\r\n
+\r\n
+```
+
+The server checks the headers for `Host` and makes sure that:
+
+- A `Host` header is present.
+- There is only one `Host` header.
+- The value is not empty.
+
+The server also treats header names as case-insensitive, so `Host`, `host`, and `HOST` are treated as the same header.
+
+The implementation uses a Boolean flag to remember whether the header has already appeared:
+
+```python
+host_found = False
+
+# inside the header-reading loop
+if separator and name.strip().lower() == b'host':
+    if host_found:
+        raise ValueError
+
+    host_found = True
+    host_value = value.strip()
+
+    if not host_value:
+        raise ValueError
+
+# after checking all headers
+if not host_found:
+    raise ValueError
+```
+
+If the `Host` header is missing, duplicated, or empty, the server raises `ValueError`. The existing exception handler catches it and sends `400 Bad Request`.
+
+The HTTP version is checked before enforcing this requirement. This matters because the mandatory `Host` field requirement applies to HTTP/1.1. A syntactically valid but unsupported version such as HTTP/1.0 should reach the version check and receive `505 HTTP Version Not Supported`, rather than being rejected for not having a Host header.
+
+Python and networking concepts:
+
+- Boolean flags: `host_found` records whether the header has already appeared.
+- `lower()`: Makes the header-name comparison case-insensitive.
+- `strip()`: Removes surrounding whitespace from the value before checking whether it is empty.
+- `raise ValueError`: Stops header processing when the Host requirement is violated and transfers control to the existing exception handler.
+
+This is basic Host-header validation. The server does not yet validate every header name and line against the complete HTTP field syntax. That is the next step.
 
 ## Current routes
 
@@ -503,8 +592,8 @@ The `-i` option makes `curl` display the HTTP response headers as well as the bo
 
 This is a learning project, not a production-ready server. The current implementation:
 
-- Accumulates incoming data until it receives the end-of-headers marker (`\r\n\r\n`). The header size is limited to 8192 bytes, but the server does not set a read timeout.
-- Performs basic request-line parsing and reads `Content-Length`, but does not fully validate all HTTP headers.
+- Accumulates incoming data until it receives the end-of-headers marker (`\r\n\r\n`). The header size is limited to 8192 bytes. The client socket has a five-second inactivity timeout while receiving request data, but there is no total request deadline.
+- Performs basic request-line parsing and validates `Content-Length` and the HTTP/1.1 `Host` header, but does not yet validate every header name and line against the complete HTTP field syntax.
 - Receives request bodies using `Content-Length` and limits the declared body size to 1 MiB, but does not process their contents or support `Transfer-Encoding: chunked`.
 - Supports only `HTTP/1.1`. Malformed version formats receive `400 Bad Request`, while valid but unsupported versions receive `505 HTTP Version Not Supported`.
 - Supports only the `GET` method. Other methods on existing routes receive `405 Method Not Allowed`.
@@ -512,13 +601,12 @@ This is a learning project, not a production-ready server. The current implement
 - Closes the connection after each response and does not support persistent connections.
 - Runs the server setup directly at the top level instead of inside a `main()` function.
 - Does not yet have an automated test suite.
-- Does not support `Transfer-Encoding: chunked` or fully validate conflicting message-framing headers.
+- Does not fully validate conflicting message-framing headers.
 
 ## Next things to learn
 
+- Validate HTTP request header names and syntax more thoroughly.
 - Process HTTP request-body contents and support the POST method.
-- Add a read timeout when receiving requests.
-- Validate HTTP request headers and syntax more thoroughly.
 - Organize startup code in a `main()` function.
 - Add automated tests.
 - Learn how WSGI connects a web server to Python web applications.
