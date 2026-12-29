@@ -4,6 +4,7 @@ HOST = "127.0.0.1"
 PORT = 8888
 MAX_HEADER_SIZE = 8192
 MAX_BODY_SIZE = 1048576
+VALID_HEADER_CHARS = b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 # create a tcp socket
 listen_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -186,8 +187,17 @@ def handle_client(client_connection):
                 for header in received_header.split(b'\r\n')[1:]:
                     name, separator, value = header.partition(b':')
 
+                    # if header does not have a colon or a name
+                    if not separator or not name:
+                        raise ValueError
+
+                    # if header name contains invalid characters
+                    for char in name:
+                        if char not in VALID_HEADER_CHARS:
+                            raise ValueError
+
                     # find the content length header
-                    if separator and name.strip().lower() == b'content-length':
+                    if name.lower() == b'content-length':
 
                         # chek if there is duplicate content length
                         if content_length_found:
@@ -204,7 +214,7 @@ def handle_client(client_connection):
                         content_length_found = True
 
                     # find host header
-                    if separator and name.strip().lower() == b'host':
+                    if name.lower() == b'host':
 
                         # if there is duplicate host
                         if host_found:
