@@ -156,33 +156,50 @@ def handle_client(client_connection):
             received_header, separator, initial_body = request_data.partition(b'\r\n\r\n')
             header_received = True
             header_size = len(received_header + separator)
+
             # check if header size exceeds the limit
             if header_size > MAX_HEADER_SIZE:
                 response = build_response(status_code=431)
                 client_connection.sendall(response)
                 return
 
+            # extract method, path, and version
+            parsed_request = parse_request(received_header)
+
+            # check if request is malformed
+            if parsed_request is None:
+                response = build_response(status_code=400)
+                client_connection.sendall(response)
+                return
+
+            method, path, version = parsed_request
+            # version checker
             try:
-                # version support handler
-                method, path, version = received_header.split(b'\r\n', 1)[0].split()
-                version_protocol, version_number = version.split(b'/')
-                version_major_number, version_minor_number = version_number.split(b'.')
+                version_protocol, version_number = version.split('/')
+                version_major_number, version_minor_number = version_number.split('.')
                 # check if version is valid format
-                if version_protocol == b'HTTP' and all(
-                    len(x) == 1 and x in b'0123456789'
+                if version_protocol == 'HTTP' and all(
+                    len(x) == 1 and x in '0123456789'
                     # loop both version number as x
                     for x in (version_major_number, version_minor_number)):
-                    # check if its 1.1
-                    if version != b'HTTP/1.1':
+                    # if its not 1.1
+                    if version != 'HTTP/1.1':
+                        # return unsuported version
                         response = build_response(status_code=505)
                         client_connection.sendall(response)
                         return
-                # return malformed request
                 else:
                     response = build_response(status_code=400)
                     client_connection.sendall(response)
                     return
-                
+
+            # split error handler, return malformed request
+            except ValueError:
+                response = build_response(status_code=400)
+                client_connection.sendall(response)
+                return
+
+            try:
                 # split header to lines start loop at index 1 cause its not a header
                 for header in received_header.split(b'\r\n')[1:]:
                     name, separator, value = header.partition(b':')
@@ -257,53 +274,15 @@ def handle_client(client_connection):
         if len(received_body) >= received_content_length:
             break
 
+    print(f'Method: {method}')
+    print(f'Path: {path}')
+    print(f'Version: {version}\n')
 
-    # extract method, path, and version
-    parsed_request = parse_request(received_header)
+    response = build_response(path, method)
 
-    # check if request is malformed
-    if parsed_request is None:
-        response = build_response(status_code=400)
-        client_connection.sendall(response)
-        return
-
-    method, path, version = parsed_request
-    # version checker
-    try:
-        version_protocol, version_number = version.split('/')
-        version_major_number, version_minor_number = version_number.split('.')
-        # check if version is valid format
-        if version_protocol == 'HTTP' and all(
-            len(x) == 1 and x in '0123456789'
-            # loop both version number as x
-            for x in (version_major_number, version_minor_number)):
-            # check if its 1.1
-            if version == 'HTTP/1.1':
-                print(f'Method: {method}')
-                print(f'Path: {path}')
-                print(f'Version: {version}\n')
-
-                response = build_response(path, method)
-
-                # send response
-                client_connection.sendall(response)
-                return
-            # return unsuported version
-            else:
-                response = build_response(status_code=505)
-                client_connection.sendall(response)
-                return
-        # return malformed request
-        else:
-            response = build_response(status_code=400)
-            client_connection.sendall(response)
-            return
-
-    # split error handler, return malformed request
-    except ValueError:
-        response = build_response(status_code=400)
-        client_connection.sendall(response)
-        return
+    # send response
+    client_connection.sendall(response)
+    return
 
 while True:
     # accept a client connection
