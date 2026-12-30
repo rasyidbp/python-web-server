@@ -36,8 +36,12 @@ def parse_request(request_data):
         # separate the request into lines
         request_lines = request_text.splitlines()
 
+        # reject tabs in the request line
+        if '\t' in request_lines[0]:
+            raise ValueError
+
         # extract method, path, and version
-        method, path, version = request_lines[0].split()
+        method, path, version = request_lines[0].split(' ')
 
         return method, path, version
     # split error, index error, decode error handler
