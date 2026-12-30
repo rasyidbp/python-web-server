@@ -53,16 +53,22 @@ GET /hello HTTP/1.1
 - `/hello` is the requested path.
 - `HTTP/1.1` is the protocol version.
 
-Python methods used to read it:
+The request line uses one space between each part. The parser currently reads it with:
 
 ```python
 request_lines = request_text.splitlines()
-method, path, version = request_lines[0].split()
+
+if '\t' in request_lines[0]:
+    raise ValueError
+
+method, path, version = request_lines[0].split(' ')
 ```
 
 - `splitlines()` separates a string into lines.
-- `split()` separates a line into parts using whitespace.
+- `split(' ')` separates a line using a literal space character. Unlike `split()` without an argument, it does not treat tabs and other whitespace as separators.
 - `method, path, version = ...` unpacks the three parts into separate variables.
+
+Using `split(' ')` also preserves empty fields caused by repeated, leading, or trailing spaces. Because the parser expects exactly three nonempty parts, those request lines raise `ValueError` and are rejected. Tabs are checked separately because they are not valid separators in this request-line format.
 
 ### 4. Building an HTTP response
 
@@ -177,7 +183,13 @@ The server uses `try` and `except` to catch errors during request parsing.
 
 ```python
 try:
-    method, path, version = request_lines[0].split()
+    request_text = request_data.decode('utf-8')
+    request_lines = request_text.splitlines()
+
+    if '\t' in request_lines[0]:
+        raise ValueError
+
+    method, path, version = request_lines[0].split(' ')
 except (ValueError, IndexError, UnicodeDecodeError):
     return None
 ```
@@ -186,7 +198,7 @@ Python concepts:
 
 - `try`: Executes code that might raise an exception.
 - `except`: Handles an exception instead of allowing it to crash the program.
-- `ValueError`: Raised when unpacking receives an unexpected number of values.
+- `ValueError`: Raised when unpacking receives an unexpected number of values, including when the request line has repeated, leading, or trailing spaces.
 - `IndexError`: Raised when accessing an index that doesn't exist.
 - `UnicodeDecodeError`: Raised when bytes cannot be decoded using UTF-8.
 - `None`: Represents the absence of a valid parsed request.
@@ -194,7 +206,7 @@ Python concepts:
 The calling function checks whether parsing succeeded:
 
 ```python
-parsed_request = parse_request(request_data)
+parsed_request = parse_request(received_header)
 
 if parsed_request is None:
     response = build_response(status_code=400)
@@ -273,8 +285,8 @@ HTTP/1.1
 The server separates the protocol name from the version number, then separates the major and minor version numbers:
 
 ```python
-version_protocol, version_number = version.split("/")
-version_major_number, version_minor_number = version_number.split(".")
+version_protocol, version_number = version.split('/')
+version_major_number, version_minor_number = version_number.split('.')
 ```
 
 The server checks that:
@@ -493,7 +505,7 @@ The timeout applies while the server is receiving both the headers and the reque
 
 The server handles clients sequentially. A client that stops sending data therefore prevents the server from accepting another client until the current request finishes, the client disconnects, or the timeout is reached.
 
-### 17. Validating the HTTP/1.1 Host header (Checkpoint 18)
+### 17. Validating the HTTP/1.1 Host header
 
 An HTTP/1.1 request must include a `Host` header. The header identifies the host that the client wants to reach. This is important because multiple hostnames can share the same IP address.
 
@@ -513,13 +525,13 @@ The server checks the headers for `Host` and makes sure that:
 
 The server also treats header names as case-insensitive, so `Host`, `host`, and `HOST` are treated as the same header.
 
-The implementation uses a Boolean flag to remember whether the header has already appeared:
+The implementation uses a Boolean flag to remember whether the header has already appeared. Header-name syntax is checked before this comparison:
 
 ```python
 host_found = False
 
 # inside the header-reading loop
-if separator and name.strip().lower() == b'host':
+if name.lower() == b'host':
     if host_found:
         raise ValueError
 
@@ -545,7 +557,114 @@ Python and networking concepts:
 - `strip()`: Removes surrounding whitespace from the value before checking whether it is empty.
 - `raise ValueError`: Stops header processing when the Host requirement is violated and transfers control to the existing exception handler.
 
-This is basic Host-header validation. The server does not yet validate every header name and line against the complete HTTP field syntax. That is the next step.
+The server now checks the presence and basic validity of the Host header. The next step is to validate header field names themselves.
+
+### 18. Validating HTTP header field names (Checkpoint 19)
+
+An HTTP header field has a name and a value separated by a colon:
+
+```text
+Host: localhost
+Content-Length: 5
+```
+
+The field name must be a nonempty token. It cannot contain spaces, tabs, colons, or arbitrary punctuation outside the characters allowed for HTTP field names.
+
+The server stores the allowed field-name characters in a constant:
+
+```python
+VALID_HEADER_CHARS = b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+```
+
+It then separates each header line at the first colon and validates the name:
+
+```python
+for header in received_header.split(b'\r\n')[1:]:
+    name, separator, value = header.partition(b':')
+
+    if not separator or not name:
+        raise ValueError
+
+    for char in name:
+        if char not in VALID_HEADER_CHARS:
+            raise ValueError
+```
+
+Python concepts:
+
+- `partition(b':')`: Splits a bytes object into the part before the first colon, the separator, and the part after it.
+- `not separator`: Detects a header line that does not contain a colon.
+- `not name`: Detects an empty field name.
+- Iterating over `bytes`: Each item is an integer representing one byte value. Membership in `VALID_HEADER_CHARS` checks whether that byte is allowed.
+- `lower()`: Allows header names to be compared without regard to letter case.
+
+This rejects header lines with a missing colon, an empty name, whitespace before the colon, or invalid characters in the field name. Whitespace after the colon is part of the field value and is handled separately when the server reads `Host` or `Content-Length`.
+
+The server also rejects duplicate `Host` and `Content-Length` headers. It checks that the `Host` value is not empty and that `Content-Length` contains decimal digits after surrounding spaces and tabs are removed.
+
+This is basic field-name validation, not complete HTTP header validation. The server does not yet validate every possible field-value rule or message-framing combination.
+
+### 19. Parsing the request line and HTTP version once
+
+The server needs to parse the request line before it can use the method, path, and HTTP version. Earlier versions of the code performed parts of this parsing and version validation in more than one place.
+
+The current flow handles each step once:
+
+1. Receive the complete header block.
+2. Check the header-size limit.
+3. Call `parse_request()` to extract the method, path, and version.
+4. Validate the HTTP version format and check whether the server supports it.
+5. Validate the header fields and read the request body.
+6. Build and send the response.
+
+The request is parsed with:
+
+```python
+parsed_request = parse_request(received_header)
+
+if parsed_request is None:
+    response = build_response(status_code=400)
+    client_connection.sendall(response)
+    return
+
+method, path, version = parsed_request
+```
+
+The version is then checked once in `handle_client()`. `parse_request()` is responsible for extracting the three request-line components and returning them. `handle_client()` is responsible for deciding whether the version is valid and supported.
+
+Checking the header-size limit before parsing also means an oversized header is rejected with `431 Request Header Fields Too Large` before the server attempts to interpret its request line.
+
+This separation makes the flow easier to follow: parsing extracts data, validation checks it, and request handling decides what response to send.
+
+### 20. Validating request-line separators
+
+The request line has three components separated by a single space:
+
+```text
+GET /hello HTTP/1.1
+```
+
+The parser must not treat every kind of whitespace as an equivalent separator. Using `.split()` without an argument would accept repeated spaces and tabs as separators.
+
+The current parser first rejects tabs, then splits using a literal space:
+
+```python
+if '\t' in request_lines[0]:
+    raise ValueError
+
+method, path, version = request_lines[0].split(' ')
+```
+
+The difference is:
+
+- `split()` without an argument treats consecutive whitespace as one separator and removes leading and trailing whitespace.
+- `split(' ')` uses only the literal space character and preserves empty fields caused by repeated, leading, or trailing spaces.
+
+Because the result is unpacked into exactly three variables, an extra or missing field raises `ValueError`. Empty fields caused by repeated, leading, or trailing spaces also make the request line invalid. Tabs are rejected explicitly.
+
+The parser catches the resulting `ValueError` and returns `None`. `handle_client()` then responds with `400 Bad Request`.
+
+This validates the basic structure and separators of the request line. It does not yet validate the complete syntax of every possible HTTP method or request target.
 
 ## Current routes
 
@@ -593,19 +712,21 @@ The `-i` option makes `curl` display the HTTP response headers as well as the bo
 This is a learning project, not a production-ready server. The current implementation:
 
 - Accumulates incoming data until it receives the end-of-headers marker (`\r\n\r\n`). The header size is limited to 8192 bytes. The client socket has a five-second inactivity timeout while receiving request data, but there is no total request deadline.
-- Performs basic request-line parsing and validates `Content-Length` and the HTTP/1.1 `Host` header, but does not yet validate every header name and line against the complete HTTP field syntax.
+- Performs basic request-line parsing and separator validation, but does not yet validate the complete syntax of every HTTP method or request target.
+- Validates header field names against the allowed token characters and checks the `Host` and `Content-Length` headers, but does not fully validate every header field value or all message-framing combinations.
 - Receives request bodies using `Content-Length` and limits the declared body size to 1 MiB, but does not process their contents or support `Transfer-Encoding: chunked`.
 - Supports only `HTTP/1.1`. Malformed version formats receive `400 Bad Request`, while valid but unsupported versions receive `505 HTTP Version Not Supported`.
 - Supports only the `GET` method. Other methods on existing routes receive `405 Method Not Allowed`.
 - Handles connections sequentially, one client at a time.
 - Closes the connection after each response and does not support persistent connections.
 - Runs the server setup directly at the top level instead of inside a `main()` function.
-- Does not yet have an automated test suite.
-- Does not fully validate conflicting message-framing headers.
+- Does not yet have an automated test suite. The current checks have been performed with manual requests and temporary test scripts.
+- Does not yet have complete HTTP message-framing validation.
 
 ## Next things to learn
 
-- Validate HTTP request header names and syntax more thoroughly.
+- Validate HTTP method token syntax separately from checking whether the method is supported.
+- Validate request-target syntax.
 - Process HTTP request-body contents and support the POST method.
 - Organize startup code in a `main()` function.
 - Add automated tests.
