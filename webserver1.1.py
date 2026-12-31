@@ -34,10 +34,10 @@ def parse_request(request_data):
         request_text = request_data.decode('utf-8')
 
         # separate the request into lines
-        request_lines = request_text.splitlines()
+        request_lines = request_text.split('\r\n')
 
-        # reject tabs in the request line
-        if '\t' in request_lines[0]:
+        # if request lines contains any char from 0x00 to 0x1F or 0x7F return error 400
+        if any(ord(char) < 32 or ord(char) == 127 for char in request_lines[0]):
             raise ValueError
 
         # extract method, path, and version
