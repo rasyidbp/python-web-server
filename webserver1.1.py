@@ -4,7 +4,7 @@ HOST = "127.0.0.1"
 PORT = 8888
 MAX_HEADER_SIZE = 8192
 MAX_BODY_SIZE = 1048576
-VALID_HEADER_CHARS = b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+VALID_TOKEN_CHARS = b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 # create a tcp socket
 listen_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -42,6 +42,9 @@ def parse_request(request_data):
 
         # extract method, path, and version
         method, path, version = request_lines[0].split(' ')
+
+        if not method or any(char not in VALID_TOKEN_CHARS.decode('utf-8') for char in method):
+            raise ValueError
 
         return method, path, version
     # split error, index error, decode error handler
@@ -82,7 +85,6 @@ def build_response(path=None, method=None, status_code=200):
             status_line = "HTTP/1.1 404 Not Found"
 
         else:
-
             if method != 'GET':
                 body = b"<h1>405 Method Not Allowed</h1>"
                 status_line = "HTTP/1.1 405 Method Not Allowed"
@@ -214,7 +216,7 @@ def handle_client(client_connection):
 
                     # if header name contains invalid characters
                     for char in name:
-                        if char not in VALID_HEADER_CHARS:
+                        if char not in VALID_TOKEN_CHARS:
                             raise ValueError
 
                     # find the content length header
